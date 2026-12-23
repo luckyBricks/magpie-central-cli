@@ -1,8 +1,8 @@
 {
   "name": "magpie-central-cli",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "license": "MIT",
-  "description": "Magpie plugin exposing the models served by a locally running JetBrains Central CLI proxy (Anthropic, OpenAI, Vertex).",
+  "description": "Magpie plugin exposing the models served by a locally running JetBrains Air CLI proxy (Anthropic, OpenAI, Vertex).",
   "type": "module",
   "main": "./index.js",
   "files": [
@@ -26,7 +26,7 @@
     "opencode-plugin",
     "magpie-plugin",
     "jetbrains",
-    "central-cli"
+    "air-cli"
   ],
   "scripts": {
     "test": "bun test",

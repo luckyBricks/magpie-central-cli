@@ -7,17 +7,18 @@ import { execFile } from "node:child_process"
 export const DUMMY_API_KEY = "wire-proxy"
 export const DEFAULT_PORT = 19516
 
-// The proxy only accepts agent names that central-cli registered, and a
+// The proxy only accepts agent names that Air CLI registered, and a
 // governed (workspace) session answers 403 for anything else. Each route
-// therefore borrows the name of the agent that natively speaks that protocol.
+// therefore borrows the name of the agent that natively speaks that protocol
+// (the proxy also rejects a protocol the agent is not provisioned for).
 export const ROUTES = {
   anthropic: { agent: "claude-code", npm: "@ai-sdk/anthropic", tail: "/anthropic/v1" },
   openai: { agent: "codex", npm: "@ai-sdk/openai", tail: "/openai/v1" },
   // The full resource form is required: the short `/v1beta1/models/...` 404s
   // upstream on a workspace session. project/location are the placeholders
-  // central's own Gemini wiring uses.
+  // Air CLI's own Vertex wiring uses.
   vertex: {
-    agent: "gemini-cli",
+    agent: "antigravity",
     npm: "@ai-sdk/google",
     tail: "/vertex/v1beta1/projects/wire-project/locations/wire-location/publishers/google",
   },
@@ -33,7 +34,7 @@ export const DEFAULT_MODELS = {
   vertex: ["gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash"],
 }
 
-// Mirrors config.Dir() in central-cli: <home>/.jetbrains-central, unless it is
+// Mirrors config.Dir() in Air CLI (the dir kept its pre-rename name): <home>/.jetbrains-central, unless it is
 // missing/empty and the legacy <home>/.wire exists. <home> is what Go's
 // os.UserHomeDir() gives: %USERPROFILE% on Windows, $HOME elsewhere. Nothing
 // here is machine-specific: no absolute paths, only the current user's home.
@@ -50,28 +51,28 @@ function nonEmptyDir(dir) {
   }
 }
 
-export function centralDir(env = process.env, home = userHome(env)) {
-  if (env.CENTRAL_HOME) return env.CENTRAL_HOME
+export function airDir(env = process.env, home = userHome(env)) {
+  if (env.AIR_HOME) return env.AIR_HOME
   const current = join(home, ".jetbrains-central")
   const legacy = join(home, ".wire")
   return !nonEmptyDir(current) && existsSync(legacy) ? legacy : current
 }
 
-export class CentralNotReadyError extends Error {}
+export class AirNotReadyError extends Error {}
 
 // Reads proxy_port/proxy_secret fresh from config.json; both can change
 // (port edits, secret generated on first proxy start), so never cache them.
-// Like central itself, WIRE_PROXY_PORT (a positive integer) overrides proxy_port.
-export async function readProxy(dir = centralDir(), env = process.env) {
+// Like air itself, WIRE_PROXY_PORT (a positive integer) overrides proxy_port.
+export async function readProxy(dir = airDir(), env = process.env) {
   let cfg
   try {
     // Strip a UTF-8 BOM: Windows editors add one and JSON.parse rejects it.
     cfg = JSON.parse((await readFile(join(dir, "config.json"), "utf8")).replace(/^\uFEFF/, ""))
   } catch (err) {
-    throw new CentralNotReadyError(`cannot read ${dir}/config.json (${err.code ?? err.message}); run \`central login\` first`)
+    throw new AirNotReadyError(`cannot read ${dir}/config.json (${err.code ?? err.message}); run \`air login\` first`)
   }
   if (!cfg.proxy_secret) {
-    throw new CentralNotReadyError("proxy_secret missing in config.json; start the proxy once (`central`) to generate it")
+    throw new AirNotReadyError("proxy_secret missing in config.json; start the proxy once (`air gateway start`) to generate it")
   }
   const envPort = Number.parseInt(env.WIRE_PROXY_PORT ?? "", 10)
   const port = envPort > 0 ? envPort : cfg.proxy_port || DEFAULT_PORT
@@ -126,7 +127,7 @@ const LISTING = {
 }
 
 // Lists models through the proxy, which supplies the credentials; the plugin
-// never reads Central's tokens. Returns [{id, name}] or null on any failure.
+// never reads Air CLI's tokens. Returns [{id, name}] or null on any failure.
 export async function fetchModels(proxy, route, fetchImpl = fetch) {
   const spec = LISTING[route]
   if (!spec) return null
@@ -173,13 +174,14 @@ export async function resolveModels(proxy, route, options = {}, fetchImpl = fetc
   return modelMap(route, undefined)
 }
 
-export const PROVIDER_ID = "central"
-export const PROVIDER_NAME = "Central"
-// Provider ids of earlier versions (one provider per route); signed out on load.
-export const LEGACY_PROVIDER_IDS = Object.keys(ROUTES).map((r) => `central-${r}`)
+export const PROVIDER_ID = "air"
+export const PROVIDER_NAME = "Air"
+// Provider ids of earlier versions (one per route up to 0.3, then "central"),
+// signed out on load.
+export const LEGACY_PROVIDER_IDS = ["central", ...Object.keys(ROUTES).map((r) => `central-${r}`)]
 
 // All enabled routes' models as one flat map, since Magpie shows a single
-// "Central" provider. Each entry remembers its route (it picks the SDK and URL).
+// "Air" provider. Each entry remembers its route (it picks the SDK and URL).
 // Keys are the plain model id; on a clash between routes the later one is
 // namespaced `<route>/<id>` so nothing is dropped.
 export async function resolveAllModels(proxy, options = {}, fetchImpl = fetch) {
@@ -227,8 +229,8 @@ export function fullModel(proxy, key, m, base) {
 
 // Body of the `provider.models` hook: every route's models as Magpie wants them.
 // Throws when the proxy is not ready so Magpie keeps its last list and shows why.
-export async function listProviderModels(provider, options = {}, dir = centralDir(), fetchImpl = fetch) {
-  const status = await centralStatus(dir, fetchImpl)
+export async function listProviderModels(provider, options = {}, dir = airDir(), fetchImpl = fetch) {
+  const status = await airStatus(dir, fetchImpl)
   if (!status.ready) throw new Error(status.reason)
   const given = provider?.models ?? {}
   const models = await resolveAllModels(status.proxy, options, fetchImpl)
@@ -265,39 +267,40 @@ export async function proxyAlive({ port }, fetchImpl = fetch) {
 }
 
 // Shown wherever Magpie says the provider is not signed in.
-export const NEED_CENTRAL = "需要运行登录 central-cli"
+export const NEED_AIR = "需要运行登录 Air CLI"
 
-// Is there a Central CLI to talk to? It needs a readable config with a proxy
-// secret (i.e. `central` was logged in and started once) and a proxy that
+// Is there an Air CLI to talk to? It needs a readable config with a proxy
+// secret (i.e. `air` was logged in and started once) and a proxy that
 // answers on its port. `proxy` is only set when ready.
-export async function centralStatus(dir = centralDir(), fetchImpl = fetch) {
+export async function airStatus(dir = airDir(), fetchImpl = fetch) {
   let proxy
   try {
     proxy = await readProxy(dir)
   } catch (err) {
-    if (!(err instanceof CentralNotReadyError)) throw err
+    if (!(err instanceof AirNotReadyError)) throw err
     return { ready: false, reason: err.message }
   }
   if (!(await proxyAlive(proxy, fetchImpl))) {
-    return { ready: false, reason: `proxy not reachable on 127.0.0.1:${proxy.port}; start it with \`central\`` }
+    return { ready: false, reason: `proxy not reachable on 127.0.0.1:${proxy.port}; start it with \`air gateway start\`` }
   }
   return { ready: true, proxy }
 }
 
 // ---- Quota (auth.usage) -------------------------------------------------
-// The quota API needs Central's own bearer token, which this plugin never
-// reads. `central quota --json` already does the whole job (token refresh,
+// The quota API needs Air CLI's own bearer token, which this plugin never
+// reads. `air limit --json` already does the whole job (token refresh,
 // workspace and license sessions), so the plugin runs it and maps the result.
 
-// Where to find the `central` binary, best first: CENTRAL_BIN, PATH, then the
-// installer's default dir (~/.local/bin on every OS; central.exe on Windows).
-export function centralBinaries(env = process.env, platform = process.platform, home = userHome(env, platform)) {
-  const name = platform === "win32" ? "central.exe" : "central"
+// Where to find the `air` binary, best first: AIR_BIN, the installer's default
+// dir (~/.local/bin on every OS; air.exe on Windows), then PATH. PATH comes
+// last because other tools are also called `air` (e.g. the Go live reloader).
+export function airBinaries(env = process.env, platform = process.platform, home = userHome(env, platform)) {
+  const name = platform === "win32" ? "air.exe" : "air"
   const list = []
-  if (env.CENTRAL_BIN) list.push(env.CENTRAL_BIN)
-  list.push(name)
+  if (env.AIR_BIN) list.push(env.AIR_BIN)
   const installed = join(home, ".local", "bin", name)
   if (existsSync(installed)) list.push(installed)
+  list.push(name)
   return list
 }
 
@@ -310,27 +313,36 @@ function execJSON(bin, args, timeout = 20000) {
   })
 }
 
-// Runs `central quota --json` and returns the parsed object. Throws an Error
+// With --json, air reports a failure as {"error":{"message","code"}} on stderr.
+function failureDetail(err) {
+  const text = (err.stderr || "").trim()
+  try {
+    const message = JSON.parse(text).error?.message
+    if (message) return message
+  } catch {}
+  return (text || err.message || "").split("\n").pop()
+}
+
+// Runs `air limit --json` and returns the parsed object. Throws an Error
 // whose message is fit to show the user.
 export async function fetchQuota(env = process.env, exec = execJSON) {
-  for (const bin of centralBinaries(env)) {
+  for (const bin of airBinaries(env)) {
     let out
     try {
-      out = await exec(bin, ["quota", "--json"])
+      out = await exec(bin, ["limit", "--json"])
     } catch (err) {
       if (err.code === "ENOENT") {
         continue
       }
-      const detail = (err.stderr || err.message || "").trim().split("\n").pop()
-      throw new Error(`central quota failed: ${detail}`)
+      throw new Error(`air limit failed: ${failureDetail(err)}`)
     }
     try {
       return JSON.parse(out)
     } catch {
-      throw new Error("central quota returned something that is not JSON; update Central CLI")
+      throw new Error("air limit returned something that is not JSON; update Air CLI")
     }
   }
-  throw new Error(`central CLI not found; install it or set CENTRAL_BIN to its path`)
+  throw new Error(`Air CLI not found; install it or set AIR_BIN to its path`)
 }
 
 const num = (v) => {
@@ -338,18 +350,19 @@ const num = (v) => {
   return Number.isFinite(n) ? n : undefined
 }
 
-// Maps `central quota --json` to Magpie's auth.usage result. Unknown values are
-// left out (Magpie reads 0 as "known, none used"). Credits are Central's unit.
+// Maps `air limit --json` to Magpie's auth.usage result. Unknown values are
+// left out (Magpie reads 0 as "known, none used"). The *_dollars fields are credits despite
+// the name.
 export function toUsage(q) {
-  const out = { plan: q.licenseName || undefined, user: q.email || undefined, windows: [] }
+  const out = { plan: q.license_name || undefined, user: q.email || undefined, windows: [] }
   if (q.managed) {
     out.windows.push({ name: "Limit", display: "Managed by your Central Server administrator", aside: true })
     return out
   }
-  const used = num(q.usedDollars)
-  const limit = num(q.maxDollars)
-  const last = Number(q.refillLast) || 0
-  const next = Number(q.refillNext) || 0
+  const used = num(q.used_dollars)
+  const limit = num(q.max_dollars)
+  const last = Number(q.refill_last) || 0
+  const next = Number(q.refill_next) || 0
   if (used !== undefined && limit !== undefined) {
     const w = { name: "Quota", unit: "credits", amount: used, limit }
     if (limit > 0) w.used = (used / limit) * 100
@@ -358,7 +371,7 @@ export function toUsage(q) {
     out.windows.push(w)
     if (next > 0) out.until = next
   }
-  const top = q.topUpQuota
+  const top = q.top_up_quota
   const topMax = num(top?.maximum)
   if (topMax > 0) {
     // Top-up credits are an extra pool; show them without letting routing read them.
@@ -371,8 +384,7 @@ export function toUsage(q) {
 const QUOTA_TTL_MS = 30_000
 let quotaCache = { at: 0, promise: null }
 
-// Body of the `auth.usage` hook. The three providers share one account, so one
-// `central quota` call (cached briefly) serves all of them. Never throws:
+// Body of the `auth.usage` hook. One `air limit` call is cached briefly. Never throws:
 // Magpie shows `error` where the quota windows would be.
 export async function usageFor(env = process.env, exec = execJSON, now = Date.now) {
   if (!quotaCache.promise || now() - quotaCache.at > QUOTA_TTL_MS) {

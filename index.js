@@ -1,25 +1,25 @@
-import { DUMMY_API_KEY, LEGACY_PROVIDER_IDS, NEED_CENTRAL, PROVIDER_ID, buildProvider } from "./lib.js"
+import { DUMMY_API_KEY, LEGACY_PROVIDER_IDS, NEED_AIR, PROVIDER_ID, buildProvider } from "./lib.js"
 import * as lib from "./lib.js"
 import { ICON } from "./icons.js"
 
 // Magpie finds a provider through an `auth` hook naming it, and it loads every
-// exported function as a plugin. One plugin, one provider: "Central", spanning
+// exported function as a plugin. One plugin, one provider: "Air", spanning
 // the Anthropic, OpenAI and Vertex routes (each model carries its own SDK/URL).
 // There is no default export: `{id, server}` would allow only one plugin per
 // module. `_internal` is an object without `server`, so Magpie skips it.
 export const _internal = { ...lib }
 
-export const central = async (input, options = {}) => {
-  // Earlier versions registered one provider per route; drop their stand-in
-  // sign-ins so only "Central" is left.
+export const air = async (input, options = {}) => {
+  // Earlier versions used other provider ids; drop their stand-in sign-ins so
+  // only "Air" is left.
   for (const id of LEGACY_PROVIDER_IDS) await input.client?.auth?.remove?.({ path: { id } })
 
-  const status = await lib.centralStatus()
+  const status = await lib.airStatus()
   if (!status.ready) {
-    console.error(`[central-cli] ${status.reason}`)
+    console.error(`[air-cli] ${status.reason}`)
     // Drop the stand-in sign-in so Magpie shows the provider as signed out,
     // and say what to do right there. Signing in re-checks, so it works
-    // as soon as `central` is running, without toggling the plugin.
+    // as soon as `air` is running, without toggling the plugin.
     await input.client?.auth?.remove?.({ path: { id: PROVIDER_ID } })
     return {
       auth: {
@@ -28,11 +28,11 @@ export const central = async (input, options = {}) => {
         methods: [
           {
             type: "api",
-            label: NEED_CENTRAL,
+            label: NEED_AIR,
             keyless: true,
             authorize: async () => {
-              const now = await lib.centralStatus()
-              return now.ready ? { type: "success", key: DUMMY_API_KEY } : { type: "failed", error: NEED_CENTRAL }
+              const now = await lib.airStatus()
+              return now.ready ? { type: "success", key: DUMMY_API_KEY } : { type: "failed", error: NEED_AIR }
             },
           },
         ],
@@ -53,9 +53,9 @@ export const central = async (input, options = {}) => {
       methods: [],
       // No baseURL here: it differs per route and lives on each model's `api`.
       loader: async () => ({ apiKey: DUMMY_API_KEY }),
-      // Central's own allowance (credits used / limit, refill period). Magpie
+      // Air's own allowance (credits used / limit, refill period). Magpie
       // calls usage(getAuth, provider); neither is needed since the quota belongs
-      // to the Central login, not a key.
+      // to the Air CLI login, not a key.
       usage: () => lib.usageFor(),
     },
     // The skeleton only (static fallback models, no network): the live list
